@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional, TypedDict, Union, final
+from typing import Dict, List, Literal, Optional, TypedDict, Union, final
 
 Direction = Literal["all", "sent", "received"]
 """Filter values for ``direction``."""
@@ -43,6 +43,10 @@ WebhookEvent = Literal[
     "DEVICE_ONLINE",
 ]
 """Event names textbee sends in a webhook payload."""
+
+
+TemplateVariables = Dict[str, Union[str, int, float, bool, None]]
+"""Values for template variables, by variable name."""
 
 
 class SendSmsWarning(TypedDict):
@@ -295,3 +299,47 @@ class MessageList(TypedDict):
 class SmsBatchResult(TypedDict):
     batch: SmsBatch
     messages: List[Sms]
+
+
+class MessageTemplate(TypedDict):
+    """A saved message template.
+
+    ``{{ name }}`` in ``body`` is a variable, and ``{{ name | default }}``
+    gives it a default for an empty value.
+    """
+
+    id: str
+    name: str
+    """1 to 60 characters, used once per account."""
+
+    body: str
+    """Template text, 1 to 1600 characters."""
+
+    variables: List[str]
+    """Variable names in ``body``, in order of first use, each once. Names only,
+    without defaults."""
+
+    lastUsedAt: Optional[str]
+    """When a send or bulk job last used the template. ``None`` when it was never used."""
+
+    useCount: int
+    """How many sends and bulk jobs used the template."""
+
+    createdAt: str
+    updatedAt: str
+
+
+class TemplateListMeta(TypedDict):
+    page: int
+    limit: int
+    total: int
+    """Templates that match the search, or all of them without one."""
+
+    totalPages: int
+
+
+class TemplateList(TypedDict):
+    data: List[MessageTemplate]
+    """Last used first, then never used ones, each group sorted by name."""
+
+    meta: TemplateListMeta
