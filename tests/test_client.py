@@ -250,6 +250,146 @@ class TestSendSms:
         assert http.calls == []
 
 
+class TestSendSmsWithTemplate:
+    def test_sends_template_id_variables_and_strict_variables_and_no_message(
+        self, http: FakeUrlopen
+    ) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(
+            recipients=["+15555550123"],
+            template_id="tpl-1",
+            variables={"name": "Ana", "count": 3, "vip": True, "note": None},
+            strict_variables=True,
+        )
+
+        assert http.last.body == {
+            "recipients": ["+15555550123"],
+            "templateId": "tpl-1",
+            "variables": {"name": "Ana", "count": 3, "vip": True, "note": None},
+            "strictVariables": True,
+        }
+
+    def test_sends_strict_variables_false_as_given(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(recipients=["+15555550123"], template_id="tpl-1", strict_variables=False)
+
+        assert http.last.body == {
+            "recipients": ["+15555550123"],
+            "templateId": "tpl-1",
+            "strictVariables": False,
+        }
+
+    def test_sends_no_template_keys_on_a_plain_send(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="plain", recipients=["+15555550123"])
+
+        assert http.last.body == {"message": "plain", "recipients": ["+15555550123"]}
+
+    def test_needs_message_or_template_id(self, http: FakeUrlopen) -> None:
+        with pytest.raises(TypeError, match="message or template_id"):
+            client().send_sms(recipients=["+15555550123"])
+        assert http.calls == []
+
+
+TEMPLATE: dict[str, Any] = {
+    "id": "tpl-1",
+    "name": "Order ready",
+    "body": "Hi {{ name | there }}, order {{ order_id }} is ready",
+    "variables": ["name", "order_id"],
+    "lastUsedAt": None,
+    "useCount": 0,
+    "createdAt": "2026-12-01T00:00:00.000Z",
+    "updatedAt": "2026-12-01T00:00:00.000Z",
+}
+
+
+class TestTemplates:
+    def test_lists_templates_with_paging_and_search_and_returns_data_and_meta(
+        self, http: FakeUrlopen
+    ) -> None:
+        page = {"data": [TEMPLATE], "meta": {"page": 2, "limit": 10, "total": 11, "totalPages": 2}}
+        http.respond(200, page)
+
+        result = client().list_templates(page=2, limit=10, search="order")
+
+        call = http.last
+        assert call.method == "GET"
+        parts = urlsplit(call.url)
+        assert parts.path == "/api/v1/gateway/templates"
+        assert parse_qs(parts.query) == {"page": ["2"], "limit": ["10"], "search": ["order"]}
+        assert call.body is None
+        assert result == page
+
+    def test_lists_templates_with_no_query_when_no_options_are_given(
+        self, http: FakeUrlopen
+    ) -> None:
+        http.respond(
+            200, {"data": [], "meta": {"page": 1, "limit": 100, "total": 0, "totalPages": 0}}
+        )
+
+        client().list_templates()
+
+        assert http.last.url == "https://api.textbee.dev/api/v1/gateway/templates"
+
+    def test_creates_a_template_and_unwraps_data(self, http: FakeUrlopen) -> None:
+        http.respond(201, {"data": TEMPLATE})
+
+        body = "Hi {{ name | there }}, order {{ order_id }} is ready"
+        result = client().create_template(name="Order ready", body=body)
+
+        call = http.last
+        assert call.method == "POST"
+        assert call.url == "https://api.textbee.dev/api/v1/gateway/templates"
+        assert call.body == {"name": "Order ready", "body": body}
+        assert result == TEMPLATE
+
+    def test_updates_only_the_given_fields(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {**TEMPLATE, "name": "New"}})
+
+        result = client().update_template("tpl/1", name="New")
+
+        call = http.last
+        assert call.method == "PATCH"
+        assert call.url == "https://api.textbee.dev/api/v1/gateway/templates/tpl%2F1"
+        assert call.body == {"name": "New"}
+        assert result["name"] == "New"
+
+    def test_update_needs_a_field(self, http: FakeUrlopen) -> None:
+        with pytest.raises(TypeError, match="name or body"):
+            client().update_template("tpl-1")
+        assert http.calls == []
+
+    def test_deletes_a_template_on_204(self, http: FakeUrlopen) -> None:
+        http.respond(204)
+
+        client().delete_template("tpl-1")
+
+        call = http.last
+        assert call.method == "DELETE"
+        assert call.url == "https://api.textbee.dev/api/v1/gateway/templates/tpl-1"
+
+    def test_raises_textbee_error_with_the_limit_details_on_a_full_account(
+        self, http: FakeUrlopen
+    ) -> None:
+        body = {
+            "message": "Your plan allows up to 1 template and you have 1.",
+            "hasReachedLimit": True,
+            "templateLimit": 1,
+            "templateCount": 1,
+        }
+        http.respond(400, body)
+
+        with pytest.raises(TextbeeError) as raised:
+            client().create_template(name="Second", body="Hi")
+
+        assert raised.value.status == 400
+        assert raised.value.message == body["message"]
+        assert raised.value.body == body
+
+
 class TestErrors:
     def test_maps_a_400_body_to_textbee_error(self, http: FakeUrlopen) -> None:
         http.respond(400, {"success": False, "error": "Failed to send SMS"})

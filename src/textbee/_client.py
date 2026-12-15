@@ -16,10 +16,13 @@ from ._types import (
     Message,
     MessageList,
     MessageStatus,
+    MessageTemplate,
     Order,
     SendSmsResponse,
     Sms,
     SmsBatchResult,
+    TemplateList,
+    TemplateVariables,
 )
 from ._version import __version__
 
@@ -89,14 +92,20 @@ class Textbee:
     def send_sms(
         self,
         *,
-        message: str,
+        message: str | None = None,
         recipients: Sequence[str],
         device_id: str | None = None,
         sim_slot_index: int | None = None,
         sim_subscription_id: int | None = None,
         scheduled_at: DateInput | None = None,
+        template_id: str | None = None,
+        variables: TemplateVariables | None = None,
+        strict_variables: bool | None = None,
     ) -> SendSmsResponse:
         """Send an SMS to one or more recipients.
+
+        Pass ``message``, or ``template_id`` to send a saved template. Passing
+        both fails with 400.
 
         ``recipients`` are phone numbers or short codes. International format
         (``+12025550123``) reaches any country. Local numbers reach recipients
@@ -126,14 +135,40 @@ class Textbee:
 
         ``scheduled_at`` sends later instead of now, as an ISO 8601 string or a
         timezone-aware ``datetime`` in the future.
+
+        ``template_id`` is the id of a saved template, from
+        ``list_templates()``. The message is the template text with its
+        variables filled in. The template counts one use when the send is
+        accepted.
+
+        ``variables`` holds the values for the template variables, by variable
+        name. Used only with ``template_id``. A variable with no value, or an
+        empty, blank or ``None`` value, gets its default from
+        ``{{ name | default }}``. A variable with no default becomes empty
+        text, or fails the send with ``strict_variables``. Numbers and booleans
+        are sent as text. More than 100 values, or a value over 9000
+        characters, fails with 400.
+
+        ``strict_variables`` is used only with ``template_id``. When ``True``,
+        a variable without a default that has no value, or an empty or blank
+        value, fails the send with 400 that names the variables, and nothing
+        is sent. The API default is ``False``: such a variable becomes empty
+        text.
         """
         if isinstance(recipients, str):
             raise TypeError("recipients must be a list of phone numbers, not a string")
+        if message is None and template_id is None:
+            raise TypeError("send_sms needs message or template_id")
 
-        body: dict[str, Any] = {
-            "message": message,
-            "recipients": list(recipients),
-        }
+        body: dict[str, Any] = {"recipients": list(recipients)}
+        if message is not None:
+            body["message"] = message
+        if template_id is not None:
+            body["templateId"] = template_id
+        if variables is not None:
+            body["variables"] = dict(variables)
+        if strict_variables is not None:
+            body["strictVariables"] = strict_variables
         if device_id is not None:
             body["deviceId"] = device_id
         if sim_slot_index is not None:
@@ -285,6 +320,73 @@ class Textbee:
         )
         return cast(SmsBatchResult, _data(payload))
 
+    def list_templates(
+        self,
+        *,
+        page: int | None = None,
+        limit: int | None = None,
+        search: str | None = None,
+    ) -> TemplateList:
+        """List one page of the account's message templates, last used first.
+
+        ``page`` is 1-based and defaults to 1. A page after the last one
+        returns an empty ``data`` list. ``limit`` is 1 to 100 and defaults to
+        100; a larger value means 100. ``search`` keeps templates whose name
+        contains the text, case ignored, at most 60 characters.
+        ``meta["totalPages"]`` says how many pages there are.
+        """
+        # The endpoint returns {data, meta} with no outer wrapper.
+        payload = self._request(
+            "GET",
+            "/gateway/templates",
+            query={"page": page, "limit": limit, "search": search},
+        )
+        _data(payload)
+        return cast(TemplateList, payload)
+
+    def create_template(self, *, name: str, body: str) -> MessageTemplate:
+        """Save a new message template.
+
+        ``name`` is 1 to 60 characters after spaces at the start and end are
+        removed. Each name is used once per account, so a taken name fails
+        with 409.
+
+        ``body`` is the template text, 1 to 1600 characters. ``{{ name }}`` is
+        a variable, and ``{{ name | there }}`` uses ``there`` when the value is
+        empty. Quotes around the default are optional, and keep spaces at its
+        ends.
+
+        The plan sets how many templates an account can keep. A create over
+        the limit raises ``TextbeeError`` with status 400, and
+        ``error.body["hasReachedLimit"]`` is ``True``.
+        """
+        payload = self._request("POST", "/gateway/templates", body={"name": name, "body": body})
+        return cast(MessageTemplate, _data(payload))
+
+    def update_template(
+        self,
+        template_id: str,
+        *,
+        name: str | None = None,
+        body: str | None = None,
+    ) -> MessageTemplate:
+        """Change the name or text of a template. Omitted fields keep their value."""
+        if name is None and body is None:
+            raise TypeError("update_template needs name or body")
+        changes: dict[str, Any] = {}
+        if name is not None:
+            changes["name"] = name
+        if body is not None:
+            changes["body"] = body
+        payload = self._request(
+            "PATCH", f"/gateway/templates/{_segment(template_id)}", body=changes
+        )
+        return cast(MessageTemplate, _data(payload))
+
+    def delete_template(self, template_id: str) -> None:
+        """Delete a template."""
+        self._request("DELETE", f"/gateway/templates/{_segment(template_id)}")
+
     def _request(
         self,
         method: str,
@@ -332,6 +434,8 @@ class Textbee:
             )
         if not 200 <= status < 300:
             raise TextbeeError(status, _error_message(payload, status), payload)
+        if status == 204:
+            return None
         if not isinstance(payload, dict):
             raise TextbeeError(
                 status,

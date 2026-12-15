@@ -40,7 +40,7 @@ textbee.send_sms(
 
 ## Send options
 
-`send_sms` needs only `message` and `recipients`. Everything else is optional.
+`send_sms` needs `recipients`, and either `message` or a `template_id` (see [Message templates](#message-templates)). Everything else is optional.
 
 | Option | Type | What it does |
 | --- | --- | --- |
@@ -84,6 +84,48 @@ The slot is the place in the phone, not a specific card. A different card in tha
 It works with or without `device_id`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call raises an error.
 
 `sim_subscription_id` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you pass both options, textbee uses `sim_slot_index` and ignores the id.
+
+## Message templates
+
+Save a text once and send it with different values. `{{ name }}` in a template is a variable. `{{ name | there }}` uses `there` when the value is empty. Quotes around the default are optional, and they keep spaces at its ends: `{{ name | " friend" }}`.
+
+```python
+template = textbee.create_template(
+    name="Order ready",
+    body="Hi {{ name | there }}, order {{ order_id }} is ready",
+)
+
+textbee.send_sms(
+    recipients=["+12025550123"],
+    template_id=template["id"],
+    variables={"name": "Ana", "order_id": "A-1042"},
+)
+```
+
+Pass `template_id` in place of `message`. Passing both fails with 400.
+
+| Option | Type | What it does |
+| --- | --- | --- |
+| `template_id` | `str` | Id of a saved template. The message is the template text with its variables filled in. |
+| `variables` | `dict` | Values by variable name: text, numbers, `True`, `False` or `None`. At most 100 values. A missing, empty or `None` value gets the default, or empty text when there is no default. |
+| `strict_variables` | `bool` | When `True`, a variable with no value and no default fails the send with 400, and nothing is sent. The API default is `False`. |
+
+Manage templates:
+
+```python
+# One page, last used first. limit is 1 to 100 and defaults to 100.
+page = textbee.list_templates(search="order", page=1, limit=20)
+print(page["meta"]["total"], page["meta"]["totalPages"])
+
+# variables lists the names a template uses, without defaults
+for t in page["data"]:
+    print(t["id"], t["name"], t["variables"])
+
+textbee.update_template(template["id"], body="Hi {{ name }}, your order is ready")
+textbee.delete_template(template["id"])
+```
+
+Each template name is used once per account. Your plan sets how many templates you can keep. A create over the limit raises `TextbeeError` with status 400, and `error.body["hasReachedLimit"]` is `True`.
 
 ## Devices
 
