@@ -126,7 +126,7 @@ A bulk job sends one text, or a saved template, to a long list. You add the reci
 job = textbee.create_bulk_job(
     message_template="Hi {{ name | there }}, your code is {{ code }}",
     # or template_id="a saved template id"
-    strict_variables=True,  # a row with no value for name or code is invalid
+    strict_variables=True,  # a row with no code is invalid; a row with no name gets "there"
 )
 
 # 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
