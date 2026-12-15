@@ -17,6 +17,7 @@ MessageStatus = Literal[
     "delivered",
     "failed",
     "unknown",
+    "cancelled",
     "received",
 ]
 """Delivery state of a message, lowercase."""
@@ -28,6 +29,7 @@ SmsBatchStatus = Literal[
     "partial_success",
     "failed",
     "unknown",
+    "cancelled",
 ]
 
 WebhookEvent = Literal[
@@ -234,6 +236,9 @@ class SmsBatch(_SmsBatchRequired, total=False):
 
     unknownCount: int
     """Messages with no report from the phone within 20 minutes."""
+
+    cancelledCount: int
+    """Messages a cancel of a bulk send stopped before they went to the phone."""
 
     error: str
     completedAt: str
