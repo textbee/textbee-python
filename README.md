@@ -48,6 +48,7 @@ textbee.send_sms(
 | `sim_slot_index` | `int` | Which SIM sends the message, by its slot in the phone. `0` is SIM 1, `1` is SIM 2. Omit it and the phone uses its default SIM. |
 | `sim_subscription_id` | `int` | Deprecated. Use `sim_slot_index`. See [Choosing a SIM](#choosing-a-sim). |
 | `scheduled_at` | `str \| datetime` | Send later instead of now. An ISO 8601 string or a timezone-aware `datetime`, in the future. |
+| `idempotency_key` | `str` | A unique value for this send, such as a UUID. See [Safe retries](#safe-retries). |
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -84,6 +85,69 @@ The slot is the place in the phone, not a specific card. A different card in tha
 It works with or without `device_id`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call raises an error.
 
 `sim_subscription_id` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you pass both options, textbee uses `sim_slot_index` and ignores the id.
+
+### Safe retries
+
+Pass `idempotency_key` when you may retry a send, for example after a timeout. The SDK sends it as the `Idempotency-Key` header. Use the same key for the retry of the same request: for 24 hours textbee answers it with the first answer, and nothing is sent or counted again. A retry while the first request still runs raises `TextbeeError` with status 409. The same key with a different request raises with status 422. `send_bulk_sms` takes the same option.
+
+```python
+import uuid
+
+key = str(uuid.uuid4())
+textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
+# After a timeout, retry with the same key
+textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
+```
+
+## Several messages in one call
+
+`send_bulk_sms` sends a batch where each entry has its own text and recipients. For one text to many people, `send_sms` with several recipients is enough. For a long list you want to check, pause or cancel, use a [bulk job](#bulk-jobs).
+
+```python
+textbee.send_bulk_sms(
+    messages=[
+        {"message": "Hi Ana, your table is ready", "recipients": ["+12025550123"]},
+        {"message": "Hi Ben, your order shipped", "recipients": ["+12025550124"], "sim_slot_index": 1},
+    ],
+    device_id=device_id,  # optional, as on send_sms
+)
+```
+
+## Bulk jobs
+
+A bulk job sends one text, or a saved template, to a long list. You add the recipients to a draft, check the counts, and then start it. textbee sends in paced waves, and you can pause, resume or cancel the job while it runs.
+
+```python
+# 1. A draft. Nothing is sent yet. A draft not started in 24 hours is deleted.
+job = textbee.create_bulk_job(
+    message_template="Hi {{ name | there }}, your code is {{ code }}",
+    # or template_id="a saved template id"
+    strict_variables=True,  # a row with no value for name or code is invalid
+)
+
+# 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
+result = textbee.add_bulk_job_rows(job["id"], [
+    {"phone": "+12025550123", "vars": {"name": "Ana", "code": "A-1042"}},
+    {"phone": "+12025550124", "vars": {"code": "B-2201"}},
+])
+print(result["accepted"], result["duplicates"], result["invalid"])
+
+# 3. Start. Each valid row counts as one message against your plan.
+started = textbee.start_bulk_job(job["id"])
+
+# Follow it
+detail = textbee.get_bulk_job(job["id"])
+print(detail["status"], detail["sentCount"], detail["deliveredCount"], detail["failedCount"])
+
+textbee.pause_bulk_job(job["id"])  # messages already on the phone still send
+textbee.resume_bulk_job(job["id"])
+textbee.cancel_bulk_job(job["id"])  # cancelled messages are not sent or counted
+
+# Started jobs, newest first
+page = textbee.list_bulk_jobs(status="running", page=1, limit=10)
+```
+
+`create_bulk_job` also takes `device_id`, `sim_slot_index` and `scheduled_at`. Each failed message of a started job is in `get_messages(sms_batch_id=started["smsBatchId"], status="failed")`.
 
 ## Message templates
 
@@ -186,6 +250,70 @@ The filter is named `from_` because `from` is a Python keyword. It is sent to th
 `batch["status"]` and the batch counts come from the messages in the batch, so they change as each message reports. `successCount` counts messages sent or delivered, and `failureCount` counts failed ones. `pendingCount`, `dispatchedCount`, `sentCount`, `deliveredCount` and `unknownCount` break the rest down by state.
 
 Responses are plain dicts typed as `TypedDict`s, so keys keep the API's names (`smsBatchId`, `createdAt`) and your editor completes them.
+
+## Conversations
+
+One entry per contact, the newest conversation first. Each entry has the newest message and an `unread` flag.
+
+```python
+page = textbee.list_conversations(search="555", limit=30)
+# page["data"], page["nextCursor"], page["hasMore"]
+
+# Or every conversation, following the cursor for you
+for conversation in textbee.iterate_conversations():
+    print(conversation["contact"], conversation["unread"])
+
+# The thread with one contact, sent and received
+thread = textbee.get_messages(contact="+12025550123")
+
+# Mark it read up to the newest message you showed
+if thread["data"]:
+    textbee.mark_conversation_read("+12025550123", read_at=thread["data"][0]["createdAt"])
+
+unread = textbee.get_unread_conversation_count()  # counted up to 100
+```
+
+## Account and usage
+
+```python
+# Plan, limits and what is used today and this period
+usage = textbee.get_usage()
+print(usage["plan"]["name"], usage["messages"]["period"]["remaining"], usage["templates"]["limit"])
+
+# Totals: messages sent and received, devices, API keys
+stats = textbee.get_stats()
+```
+
+A limit of `-1` means unlimited.
+
+## Webhooks
+
+```python
+webhook = textbee.create_webhook(
+    delivery_url="https://example.com/webhooks/textbee",
+    signing_secret=os.environ["TEXTBEE_WEBHOOK_SECRET"],  # at least 20 characters
+    events=["MESSAGE_RECEIVED", "MESSAGE_FAILED"],
+    name="Orders",  # optional
+    device_ids=[device_id],  # optional; omit for every device
+)
+
+webhooks = textbee.list_webhooks()
+textbee.get_webhook(webhook["_id"])
+textbee.update_webhook(webhook["_id"], is_active=False)  # omitted fields keep their value
+textbee.delete_webhook(webhook["_id"])
+
+# What textbee sent and what your endpoint answered, newest first
+deliveries = textbee.list_webhook_deliveries(
+    webhook_id=webhook["_id"],
+    status="failed",  # "pending", "retrying", "delivered" or "failed"
+    start="2026-12-01T00:00:00Z",  # start works only together with end
+    end=datetime.now(timezone.utc),
+)
+for delivery in deliveries["data"]:
+    print(delivery["event"], delivery.get("httpStatusCode"), delivery.get("responseBody"))
+```
+
+textbee pauses a webhook that keeps failing. `update_webhook(webhook_id, is_active=True)` turns it on again. Your plan sets how many webhooks you can have.
 
 ## Verifying webhooks
 
@@ -339,9 +467,9 @@ Textbee(api_key=api_key, base_url="http://localhost:3001")
 
 If the API sits under a path prefix, give the prefix: `https://example.com/textbee` reaches `https://example.com/textbee/api/v1`. The SDK adds `/api/v1` unless the path already contains it, the same rule the textbee MCP server uses for `TEXTBEE_BASE_URL`. A value with no scheme gets `https://`. An invalid URL, or one with a username or password, raises `ValueError` instead of falling back to the hosted API, so a typo never sends your key to textbee.dev.
 
-## What is not covered yet
+## What is not covered
 
-The SDK focuses on sending and reading messages. Bulk send and a few device operations are still REST only, documented at [textbee.dev/docs](https://textbee.dev/docs). The client is synchronous; call it from a thread (`asyncio.to_thread`) inside async code.
+Device settings such as rename, enable and offline alerts stay in the textbee dashboard. Everything else in the [public API](https://textbee.dev/docs) has a method here. The client is synchronous; call it from a thread (`asyncio.to_thread`) inside async code.
 
 ## Community and support
 

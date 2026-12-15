@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Optional, TypedDict, Union, final
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, final
 
 Direction = Literal["all", "sent", "received"]
 """Filter values for ``direction``."""
@@ -343,3 +344,305 @@ class TemplateList(TypedDict):
     """Last used first, then never used ones, each group sorted by name."""
 
     meta: TemplateListMeta
+
+
+class _BulkSmsMessageRequired(TypedDict):
+    message: str
+    """The message text. At most 9000 bytes."""
+
+    recipients: List[str]
+    """Phone numbers or short codes, with the same rules as ``send_sms``."""
+
+
+class BulkSmsMessage(_BulkSmsMessageRequired, total=False):
+    """One entry of ``send_bulk_sms``: its own text and recipients.
+
+    An argument, not a response, so its keys are snake_case like the other
+    arguments. The SDK sends them under the API's names."""
+
+    sim_slot_index: int
+    """SIM slot for this entry. ``0`` is SIM 1, ``1`` is SIM 2."""
+
+    scheduled_at: Union[str, datetime]
+    """Send this entry later, as an ISO 8601 string or a timezone-aware datetime."""
+
+
+class ConversationLastMessage(TypedDict, total=False):
+    id: str
+    message: str
+    direction: Literal["sent", "received"]
+    status: MessageStatus
+    createdAt: str
+    deviceId: str
+
+
+class Conversation(TypedDict):
+    """A conversation partner and the newest message with them."""
+
+    contact: str
+    """A phone number in E.164 form, a short code, or a sender name in
+    lowercase. Pass it to ``get_messages(contact=...)`` for the thread, and to
+    ``mark_conversation_read``."""
+
+    lastMessage: ConversationLastMessage
+    unread: bool
+    """Whether a message came in after the conversation was last marked read."""
+
+
+class ConversationList(TypedDict):
+    data: List[Conversation]
+    """Newest conversation first."""
+
+    nextCursor: Optional[str]
+    """Pass it back as ``cursor`` for the next page. ``None`` on the last page."""
+
+    hasMore: bool
+
+
+class AccountStats(TypedDict):
+    """Totals across the whole account."""
+
+    totalSentSMSCount: int
+    totalReceivedSMSCount: int
+    totalDeviceCount: int
+    totalApiKeyCount: int
+
+
+class UsageCount(TypedDict):
+    """Used and allowed. A ``limit`` of ``-1`` means unlimited."""
+
+    used: int
+    limit: int
+
+
+class UsageWindow(TypedDict):
+    """Messages in a window. ``limit`` and ``remaining`` are ``-1`` when unlimited."""
+
+    used: int
+    limit: int
+    remaining: int
+
+
+class UsagePeriod(UsageWindow):
+    startedAt: str
+    resetsAt: str
+
+
+class UsageMessages(TypedDict):
+    today: UsageWindow
+    """The current day, in UTC."""
+
+    period: UsagePeriod
+    """The current billing period."""
+
+
+class UsagePrice(TypedDict):
+    amount: int
+    """Price per interval in the smallest currency unit, such as cents."""
+
+    currency: str
+
+
+class UsagePlan(TypedDict):
+    name: str
+    """Such as ``free``, ``pro`` or ``scale``. A plan made for one account shows as ``custom``."""
+
+    interval: Optional[Literal["monthly", "yearly"]]
+    price: Optional[UsagePrice]
+
+
+class Usage(TypedDict):
+    """The plan, its limits and what is used."""
+
+    plan: UsagePlan
+    status: str
+    """Such as ``active``, ``trialing`` or ``past_due``."""
+
+    renewsAt: Optional[str]
+    endsAt: Optional[str]
+    paymentHold: bool
+    """True while the limits are lowered to the free plan because a renewal payment is unpaid."""
+
+    messages: UsageMessages
+    bulkSendLimit: int
+    """Most recipients one bulk send can have. ``-1`` means unlimited."""
+
+    devices: UsageCount
+    webhooks: UsageCount
+    templates: UsageCount
+    """A ``limit`` of ``-1`` means no plan limit; the account then holds up to 1,000."""
+
+
+BulkJobStatus = Literal["draft", "queued", "running", "paused", "completed", "cancelled", "failed"]
+"""``draft``: rows can be added, nothing is sent. ``paused``: no new waves go
+to the phone. ``failed``: the job stopped, see ``error``."""
+
+
+class CreateBulkJobResult(TypedDict):
+    id: str
+    status: Literal["draft"]
+
+
+class _BulkJobRowRequired(TypedDict):
+    phone: str
+    """Phone number or short code. Spaces, dashes, dots and brackets are removed."""
+
+
+class BulkJobRow(_BulkJobRowRequired, total=False):
+    """One recipient of a bulk job."""
+
+    vars: Dict[str, Union[str, int, float, bool]]
+    """Values for the template variables, by name. Numbers and booleans are stored as text."""
+
+
+class BulkJobInvalidRow(TypedDict):
+    index: int
+    """Position of the row in this call, from 0."""
+
+    reason: str
+
+
+class AddBulkJobRowsResult(TypedDict):
+    accepted: int
+    """Rows stored from this call."""
+
+    duplicates: int
+    """Rows left out because the job already has that number."""
+
+    invalid: List[BulkJobInvalidRow]
+    totalRows: int
+    """Rows sent to the job so far, over all calls, valid or not."""
+
+
+class StartBulkJobResult(TypedDict):
+    id: str
+    status: Literal["queued"]
+    smsBatchId: str
+    """Use it with ``get_messages(sms_batch_id=...)`` to follow each message."""
+
+
+class BulkJob(TypedDict):
+    """A bulk job with live counts."""
+
+    id: str
+    status: BulkJobStatus
+    deviceId: str
+    totalRows: int
+    validRows: int
+    duplicateRows: int
+    invalidRows: int
+    queuedCount: int
+    sentCount: int
+    deliveredCount: int
+    failedCount: int
+    unknownCount: int
+    cancelledCount: int
+    """Messages a cancel stopped. They do not count against the plan."""
+
+    createdAt: str
+    scheduledAt: Optional[str]
+    startedAt: Optional[str]
+    pausedAt: Optional[str]
+    completedAt: Optional[str]
+    cancelledAt: Optional[str]
+    smsBatchId: Optional[str]
+    error: Optional[str]
+    """Why a failed job stopped."""
+
+
+class BulkJobDetail(BulkJob):
+    """A bulk job with its text, as ``get_bulk_job`` and the job actions return it."""
+
+    messageTemplate: str
+    unknownVariables: List[str]
+    """Variables without a default that no stored row provides. They become empty text."""
+
+    strictVariables: bool
+
+
+class PageMeta(TypedDict):
+    page: int
+    limit: int
+    total: int
+    totalPages: int
+
+
+class BulkJobList(TypedDict):
+    data: List[BulkJob]
+    """Started jobs, newest first. Drafts are not listed."""
+
+    meta: PageMeta
+
+
+class WebhookNote(TypedDict):
+    at: str
+    text: str
+
+
+class _WebhookRequired(TypedDict):
+    _id: str
+    isActive: bool
+    events: List[WebhookEvent]
+    deliveryUrl: str
+    successfulDeliveryCount: int
+    deliveryFailureCount: int
+    deliveryAttemptCount: int
+    signatureVersion: int
+    createdAt: str
+    updatedAt: str
+
+
+class Webhook(_WebhookRequired, total=False):
+    """A webhook subscription."""
+
+    name: str
+    deviceIds: List[str]
+    """Empty or absent when events from every device are delivered."""
+
+    signingSecret: str
+    lastDeliveryAttemptAt: str
+    lastDeliverySuccessAt: str
+    lastDeliveryFailureAt: str
+    notes: List[WebhookNote]
+    """Notes textbee added, such as why it paused the webhook."""
+
+
+WebhookDeliveryStatus = Literal["pending", "retrying", "delivered", "failed"]
+"""``retrying`` means textbee tries again; ``failed`` means it gave up after 10 attempts."""
+
+
+class _WebhookDeliveryRequired(TypedDict):
+    _id: str
+    webhookSubscription: str
+    event: WebhookEvent
+    payload: Dict[str, Any]
+    """The exact JSON body textbee sent."""
+
+    computedStatus: WebhookDeliveryStatus
+    deliveryAttemptCount: int
+    createdAt: str
+
+
+class WebhookDelivery(_WebhookDeliveryRequired, total=False):
+    """One webhook delivery record."""
+
+    deliveryUrl: str
+    deliveredAt: str
+    lastDeliveryAttemptAt: str
+    nextDeliveryAttemptAt: str
+    deliveryAttemptAbortedAt: str
+    errorType: Literal["retryable", "non-retryable"]
+    httpStatusCode: int
+    """Status code your endpoint returned on the last attempt."""
+
+    responseBody: str
+    """First 1000 characters of your endpoint's answer."""
+
+    idempotencyKey: str
+
+
+class WebhookDeliveryList(TypedDict):
+    data: List[WebhookDelivery]
+    """Newest first."""
+
+    meta: PageMeta

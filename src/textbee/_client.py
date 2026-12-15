@@ -11,6 +11,16 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from ._errors import TextbeeError
 from ._types import (
+    AccountStats,
+    AddBulkJobRowsResult,
+    BulkJobDetail,
+    BulkJobList,
+    BulkJobRow,
+    BulkJobStatus,
+    BulkSmsMessage,
+    Conversation,
+    ConversationList,
+    CreateBulkJobResult,
     Device,
     Direction,
     Message,
@@ -21,8 +31,14 @@ from ._types import (
     SendSmsResponse,
     Sms,
     SmsBatchResult,
+    StartBulkJobResult,
     TemplateList,
     TemplateVariables,
+    Usage,
+    Webhook,
+    WebhookDeliveryList,
+    WebhookDeliveryStatus,
+    WebhookEvent,
 )
 from ._version import __version__
 
@@ -101,6 +117,7 @@ class Textbee:
         template_id: str | None = None,
         variables: TemplateVariables | None = None,
         strict_variables: bool | None = None,
+        idempotency_key: str | None = None,
     ) -> SendSmsResponse:
         """Send an SMS to one or more recipients.
 
@@ -154,6 +171,13 @@ class Textbee:
         value, fails the send with 400 that names the variables, and nothing
         is sent. The API default is ``False``: such a variable becomes empty
         text.
+
+        ``idempotency_key`` is a unique value for this send, such as a UUID,
+        sent as the ``Idempotency-Key`` header. Send the same key when you
+        retry the same request: for 24 hours textbee answers the retry with
+        the first answer, and nothing is sent or counted again. A retry while
+        the first request still runs gets 409, and the same key with a
+        different request gets 422.
         """
         if isinstance(recipients, str):
             raise TypeError("recipients must be a list of phone numbers, not a string")
@@ -178,7 +202,54 @@ class Textbee:
         if scheduled_at is not None:
             body["scheduledAt"] = _to_iso_string(scheduled_at, "scheduled_at")
 
-        payload = self._request("POST", "/gateway/send-sms", body=body)
+        payload = self._request(
+            "POST", "/gateway/send-sms", body=body, idempotency_key=idempotency_key
+        )
+        return cast(SendSmsResponse, _data(payload))
+
+    def send_bulk_sms(
+        self,
+        *,
+        messages: Sequence[BulkSmsMessage],
+        device_id: str | None = None,
+        message_template: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> SendSmsResponse:
+        """Send several messages in one call, each with its own text and recipients.
+
+        Each entry of ``messages`` has ``message`` and ``recipients``, and
+        optional ``sim_slot_index`` and ``scheduled_at``. For one text to many
+        people, ``send_sms`` is enough. For a long list you want to check,
+        pause or cancel, use a bulk job (``create_bulk_job``).
+
+        ``device_id`` picks the sending phone, as on ``send_sms``.
+        ``message_template`` is only a label for the batch.
+        ``idempotency_key`` works as on ``send_sms``.
+        """
+        if isinstance(messages, (str, Mapping)):
+            raise TypeError("messages must be a list of message entries")
+
+        entries: list[dict[str, Any]] = []
+        for entry in messages:
+            recipients = entry["recipients"]
+            if isinstance(recipients, str):
+                raise TypeError("recipients must be a list of phone numbers, not a string")
+            item: dict[str, Any] = {"message": entry["message"], "recipients": list(recipients)}
+            if entry.get("sim_slot_index") is not None:
+                item["simSlotIndex"] = entry["sim_slot_index"]
+            if entry.get("scheduled_at") is not None:
+                item["scheduledAt"] = _to_iso_string(entry["scheduled_at"], "scheduled_at")
+            entries.append(item)
+
+        body: dict[str, Any] = {"messages": entries}
+        if device_id is not None:
+            body["deviceId"] = device_id
+        if message_template is not None:
+            body["messageTemplate"] = message_template
+
+        payload = self._request(
+            "POST", "/gateway/send-bulk-sms", body=body, idempotency_key=idempotency_key
+        )
         return cast(SendSmsResponse, _data(payload))
 
     def get_devices(self) -> list[Device]:
@@ -204,6 +275,7 @@ class Textbee:
         direction: Direction | None = None,
         status: MessageStatus | None = None,
         search: str | None = None,
+        contact: str | None = None,
         from_: DateInput | None = None,
         to: DateInput | None = None,
         order: Order | None = None,
@@ -216,7 +288,9 @@ class Textbee:
         ``device_ids`` narrows to some devices; omit it for every device.
         ``sms_batch_id`` narrows to one send; combine it with
         ``status="failed"`` to list the recipients that failed. ``search`` is a
-        free text match across body, recipient and sender.
+        free text match across body, recipient and sender. ``contact`` keeps
+        the messages with one person, sent and received: a phone number in any
+        common form or a sender name.
 
         ``from_`` is an inclusive lower bound on when the platform stored the
         message, ``to`` an exclusive upper bound. Pass a timezone-aware
@@ -243,6 +317,7 @@ class Textbee:
                 "direction": direction,
                 "status": status,
                 "search": search,
+                "contact": contact,
                 "from": _to_iso_string(from_, "from_"),
                 "to": _to_iso_string(to, "to"),
                 "order": order,
@@ -262,6 +337,7 @@ class Textbee:
         direction: Direction | None = None,
         status: MessageStatus | None = None,
         search: str | None = None,
+        contact: str | None = None,
         from_: DateInput | None = None,
         to: DateInput | None = None,
         order: Order | None = None,
@@ -287,6 +363,7 @@ class Textbee:
             "direction": direction,
             "status": status,
             "search": search,
+            "contact": contact,
             "from_": from_,
             "to": to,
             "order": order,
@@ -387,6 +464,310 @@ class Textbee:
         """Delete a template."""
         self._request("DELETE", f"/gateway/templates/{_segment(template_id)}", allow_empty=True)
 
+    def list_conversations(
+        self,
+        *,
+        search: str | None = None,
+        device_ids: Sequence[str] | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> ConversationList:
+        """List one page of conversations, one per contact, the newest first.
+
+        ``search`` keeps contacts whose number or sender name contains the
+        text; numbers match on digits. ``device_ids`` keeps conversations with
+        a message on one of these devices. ``limit`` is 1 to 50 and defaults
+        to 30. Pass ``nextCursor`` from the previous page as ``cursor``.
+        """
+        if isinstance(device_ids, str):
+            raise TypeError("device_ids must be a list of device ids, not a string")
+        # The endpoint returns {data, nextCursor, hasMore} with no outer wrapper.
+        payload = self._request(
+            "GET",
+            "/gateway/conversations",
+            query={
+                "search": search,
+                "deviceIds": ",".join(device_ids) if device_ids else None,
+                "limit": limit,
+                "cursor": cursor,
+            },
+        )
+        _data(payload)
+        return cast(ConversationList, payload)
+
+    def iterate_conversations(
+        self,
+        *,
+        search: str | None = None,
+        device_ids: Sequence[str] | None = None,
+        page_size: int | None = None,
+    ) -> Iterator[Conversation]:
+        """Iterate every conversation, following ``nextCursor`` to the end.
+
+        ``page_size`` is how many each request fetches, not a cap on the total.
+        """
+        filters: dict[str, Any] = {"search": search, "device_ids": device_ids, "limit": page_size}
+        page = self.list_conversations(**filters)
+        yield from page["data"]
+        while page.get("hasMore") and page.get("nextCursor"):
+            page = self.list_conversations(**filters, cursor=page["nextCursor"])
+            yield from page["data"]
+
+    def get_unread_conversation_count(self) -> int:
+        """Count the conversations with a message that came in after they were
+        last marked read. Counted up to 100: 100 means 100 or more."""
+        payload = self._request("GET", "/gateway/conversations/unread-count")
+        return cast(int, _data(payload)["count"])
+
+    def mark_conversation_read(self, contact: str, *, read_at: DateInput | None = None) -> None:
+        """Mark the conversation with ``contact`` read.
+
+        ``contact`` is the value from ``list_conversations``. ``read_at`` is
+        the ``createdAt`` of the newest message you showed; omit it for now. A
+        message that comes in later makes the conversation unread again.
+        """
+        body: dict[str, Any] = {"contact": contact}
+        if read_at is not None:
+            body["readAt"] = _to_iso_string(read_at, "read_at")
+        self._request("POST", "/gateway/conversations/read", body=body, allow_empty=True)
+
+    def create_bulk_job(
+        self,
+        *,
+        message_template: str | None = None,
+        template_id: str | None = None,
+        device_id: str | None = None,
+        sim_slot_index: int | None = None,
+        scheduled_at: DateInput | None = None,
+        strict_variables: bool | None = None,
+    ) -> CreateBulkJobResult:
+        """Create a draft bulk job. Nothing is sent until ``start_bulk_job``.
+
+        Pass ``message_template``, the text of every message, or
+        ``template_id``, a saved template; not both. ``{{ name }}`` takes the
+        row value ``vars["name"]``, and ``{{ name | there }}`` uses ``there``
+        when the value is empty.
+
+        ``device_id`` and ``sim_slot_index`` work as on ``send_sms``.
+        ``scheduled_at`` must be in the future at create and at start. With
+        ``strict_variables=True``, a row with no value for a variable without
+        a default is invalid: it is not stored, sent or billed. A draft not
+        started in 24 hours is deleted.
+        """
+        if message_template is None and template_id is None:
+            raise TypeError("create_bulk_job needs message_template or template_id")
+        body: dict[str, Any] = {}
+        if message_template is not None:
+            body["messageTemplate"] = message_template
+        if template_id is not None:
+            body["templateId"] = template_id
+        if device_id is not None:
+            body["deviceId"] = device_id
+        if sim_slot_index is not None:
+            body["simSlotIndex"] = sim_slot_index
+        if scheduled_at is not None:
+            body["scheduledAt"] = _to_iso_string(scheduled_at, "scheduled_at")
+        if strict_variables is not None:
+            body["strictVariables"] = strict_variables
+        # The endpoint returns {id, status} with no outer wrapper.
+        return cast(CreateBulkJobResult, self._request("POST", "/gateway/bulk-jobs", body=body))
+
+    def add_bulk_job_rows(self, job_id: str, rows: Sequence[BulkJobRow]) -> AddBulkJobRowsResult:
+        """Add 1 to 5,000 recipients to a draft job.
+
+        Each row is ``{"phone": ..., "vars": {...}}``. Call it again for a
+        longer list, up to 1,000 calls per job. A number the job already has
+        is counted in ``duplicates``, and a bad row comes back in ``invalid``
+        with its position and the reason.
+        """
+        if isinstance(rows, (str, Mapping)):
+            raise TypeError("rows must be a list of rows")
+        payload = self._request(
+            "POST",
+            f"/gateway/bulk-jobs/{_segment(job_id)}/rows",
+            body={"rows": [dict(row) for row in rows]},
+        )
+        return cast(AddBulkJobRowsResult, payload)
+
+    def start_bulk_job(self, job_id: str) -> StartBulkJobResult:
+        """Start a draft job.
+
+        textbee checks the plan limits against the valid rows, then sends in
+        paced waves, or at ``scheduled_at``. Every valid row counts as one
+        message.
+        """
+        payload = self._request("POST", f"/gateway/bulk-jobs/{_segment(job_id)}/start")
+        return cast(StartBulkJobResult, payload)
+
+    def list_bulk_jobs(
+        self,
+        *,
+        page: int | None = None,
+        limit: int | None = None,
+        status: BulkJobStatus | None = None,
+    ) -> BulkJobList:
+        """List one page of started bulk jobs, newest first. Drafts are not listed.
+
+        ``limit`` is 1 to 100 and defaults to 10.
+        """
+        # The endpoint returns {data, meta} with no outer wrapper.
+        payload = self._request(
+            "GET",
+            "/gateway/bulk-jobs",
+            query={"page": page, "limit": limit, "status": status},
+        )
+        _data(payload)
+        return cast(BulkJobList, payload)
+
+    def get_bulk_job(self, job_id: str) -> BulkJobDetail:
+        """Fetch a bulk job with live counts and its text."""
+        return self._bulk_job("GET", job_id, "")
+
+    def pause_bulk_job(self, job_id: str) -> BulkJobDetail:
+        """Stop new waves of a running job. Messages already on the phone still send."""
+        return self._bulk_job("POST", job_id, "/pause")
+
+    def resume_bulk_job(self, job_id: str) -> BulkJobDetail:
+        """Send the waves of a paused job again."""
+        return self._bulk_job("POST", job_id, "/resume")
+
+    def cancel_bulk_job(self, job_id: str) -> BulkJobDetail:
+        """Cancel every message of a job not yet handed to the phone.
+
+        Cancelled messages are not sent or counted. A draft can be cancelled too.
+        """
+        return self._bulk_job("POST", job_id, "/cancel")
+
+    def get_stats(self) -> AccountStats:
+        """Totals across the account: messages sent and received, devices, API keys."""
+        return cast(AccountStats, _data(self._request("GET", "/gateway/stats")))
+
+    def get_usage(self) -> Usage:
+        """The plan, its limits, and the messages, devices, webhooks and templates used."""
+        # The endpoint returns the usage with no outer wrapper.
+        return cast(Usage, self._request("GET", "/billing/usage"))
+
+    def list_webhooks(self) -> list[Webhook]:
+        """List the webhooks on this account."""
+        return cast(list[Webhook], _data(self._request("GET", "/webhooks")))
+
+    def get_webhook(self, webhook_id: str) -> Webhook:
+        """Fetch one webhook."""
+        return cast(Webhook, _data(self._request("GET", f"/webhooks/{_segment(webhook_id)}")))
+
+    def create_webhook(
+        self,
+        *,
+        delivery_url: str,
+        signing_secret: str,
+        events: Sequence[WebhookEvent],
+        name: str | None = None,
+        device_ids: Sequence[str] | None = None,
+    ) -> Webhook:
+        """Add a webhook.
+
+        textbee POSTs the chosen ``events`` to ``delivery_url``, a public http
+        or https URL, signed with ``signing_secret`` (at least 20 characters).
+        ``name`` is a label up to 64 characters. ``device_ids`` keeps events
+        from these devices only; omit it for every device. The plan sets how
+        many webhooks you can have.
+        """
+        if isinstance(events, str):
+            raise TypeError("events must be a list of event names, not a string")
+        if isinstance(device_ids, str):
+            raise TypeError("device_ids must be a list of device ids, not a string")
+        body: dict[str, Any] = {
+            "deliveryUrl": delivery_url,
+            "signingSecret": signing_secret,
+            "events": list(events),
+        }
+        if name is not None:
+            body["name"] = name
+        if device_ids is not None:
+            body["deviceIds"] = list(device_ids)
+        return cast(Webhook, _data(self._request("POST", "/webhooks", body=body)))
+
+    def update_webhook(
+        self,
+        webhook_id: str,
+        *,
+        delivery_url: str | None = None,
+        signing_secret: str | None = None,
+        events: Sequence[WebhookEvent] | None = None,
+        name: str | None = None,
+        device_ids: Sequence[str] | None = None,
+        is_active: bool | None = None,
+    ) -> Webhook:
+        """Change a webhook. Omitted fields keep their value.
+
+        ``is_active=False`` stops deliveries; ``True`` turns them on again,
+        also after textbee paused the webhook. ``device_ids=[]`` means every
+        device.
+        """
+        if isinstance(events, str):
+            raise TypeError("events must be a list of event names, not a string")
+        if isinstance(device_ids, str):
+            raise TypeError("device_ids must be a list of device ids, not a string")
+        changes: dict[str, Any] = {}
+        if delivery_url is not None:
+            changes["deliveryUrl"] = delivery_url
+        if signing_secret is not None:
+            changes["signingSecret"] = signing_secret
+        if events is not None:
+            changes["events"] = list(events)
+        if name is not None:
+            changes["name"] = name
+        if device_ids is not None:
+            changes["deviceIds"] = list(device_ids)
+        if is_active is not None:
+            changes["isActive"] = is_active
+        if not changes:
+            raise TypeError("update_webhook needs at least one field to change")
+        payload = self._request("PATCH", f"/webhooks/{_segment(webhook_id)}", body=changes)
+        return cast(Webhook, _data(payload))
+
+    def delete_webhook(self, webhook_id: str) -> None:
+        """Delete a webhook. Its delivery history stays readable."""
+        self._request("DELETE", f"/webhooks/{_segment(webhook_id)}", allow_empty=True)
+
+    def list_webhook_deliveries(
+        self,
+        *,
+        page: int | None = None,
+        limit: int | None = None,
+        status: WebhookDeliveryStatus | None = None,
+        event_type: WebhookEvent | None = None,
+        device_id: str | None = None,
+        webhook_id: str | None = None,
+        start: DateInput | None = None,
+        end: DateInput | None = None,
+    ) -> WebhookDeliveryList:
+        """List one page of webhook deliveries, newest first.
+
+        Shows what textbee sent, what your endpoint answered, and whether a
+        retry is pending. ``limit`` defaults to 10. ``start`` works only
+        together with ``end``.
+        """
+        payload = self._request(
+            "GET",
+            "/webhooks/notifications",
+            query={
+                "page": page,
+                "limit": limit,
+                "status": status,
+                "eventType": event_type,
+                "deviceId": device_id,
+                "webhookSubscriptionId": webhook_id,
+                "start": _to_iso_string(start, "start"),
+                "end": _to_iso_string(end, "end"),
+            },
+        )
+        return cast(WebhookDeliveryList, _data(payload))
+
+    def _bulk_job(self, method: str, job_id: str, action: str) -> BulkJobDetail:
+        payload = self._request(method, f"/gateway/bulk-jobs/{_segment(job_id)}{action}")
+        return cast(BulkJobDetail, _data(payload))
+
     def _request(
         self,
         method: str,
@@ -395,6 +776,7 @@ class Textbee:
         query: Mapping[str, QueryValue] | None = None,
         body: Mapping[str, Any] | None = None,
         allow_empty: bool = False,
+        idempotency_key: str | None = None,
     ) -> Any:
         url = f"{self._base_url}{path}"
         params = {key: str(value) for key, value in (query or {}).items() if value is not None}
@@ -407,6 +789,8 @@ class Textbee:
             "x-sdk-client": self._client_id,
             "accept": "application/json",
         }
+        if idempotency_key is not None:
+            headers["idempotency-key"] = idempotency_key
         data = None
         if body is not None:
             headers["content-type"] = "application/json"
