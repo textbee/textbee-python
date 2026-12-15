@@ -94,9 +94,13 @@ Pass `idempotency_key` when you may retry a send, for example after a timeout. T
 import uuid
 
 key = str(uuid.uuid4())
-textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
-# After a timeout, retry with the same key
-textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
+try:
+    textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
+except OSError:
+    # A timeout or a dropped connection. A TextbeeError is an answer from
+    # textbee and is not retried. Retry once with the same key: if the first
+    # request went through, nothing is sent twice.
+    textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
 ```
 
 ## Several messages in one call
