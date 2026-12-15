@@ -107,7 +107,11 @@ textbee.send_sms(recipients=recipients, message=message, idempotency_key=key)
 textbee.send_bulk_sms(
     messages=[
         {"message": "Hi Ana, your table is ready", "recipients": ["+12025550123"]},
-        {"message": "Hi Ben, your order shipped", "recipients": ["+12025550124"], "sim_slot_index": 1},
+        {
+            "message": "Hi Ben, your order shipped",
+            "recipients": ["+12025550124"],
+            "sim_slot_index": 1,
+        },
     ],
     device_id=device_id,  # optional, as on send_sms
 )
@@ -126,10 +130,13 @@ job = textbee.create_bulk_job(
 )
 
 # 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
-result = textbee.add_bulk_job_rows(job["id"], [
-    {"phone": "+12025550123", "vars": {"name": "Ana", "code": "A-1042"}},
-    {"phone": "+12025550124", "vars": {"code": "B-2201"}},
-])
+result = textbee.add_bulk_job_rows(
+    job["id"],
+    [
+        {"phone": "+12025550123", "vars": {"name": "Ana", "code": "A-1042"}},
+        {"phone": "+12025550124", "vars": {"code": "B-2201"}},
+    ],
+)
 print(result["accepted"], result["duplicates"], result["invalid"])
 
 # 3. Start. Each valid row counts as one message against your plan.
