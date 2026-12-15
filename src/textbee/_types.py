@@ -37,6 +37,8 @@ WebhookEvent = Literal[
     "MESSAGE_FAILED",
     "UNKNOWN_STATE",
     "SMS_STATUS_UPDATED",
+    "DEVICE_OFFLINE",
+    "DEVICE_ONLINE",
 ]
 """Event names textbee sends in a webhook payload."""
 
