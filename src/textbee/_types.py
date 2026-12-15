@@ -17,6 +17,7 @@ MessageStatus = Literal[
     "delivered",
     "failed",
     "unknown",
+    "cancelled",
     "received",
 ]
 """Delivery state of a message, lowercase."""
@@ -28,6 +29,7 @@ SmsBatchStatus = Literal[
     "partial_success",
     "failed",
     "unknown",
+    "cancelled",
 ]
 
 WebhookEvent = Literal[
@@ -37,6 +39,8 @@ WebhookEvent = Literal[
     "MESSAGE_FAILED",
     "UNKNOWN_STATE",
     "SMS_STATUS_UPDATED",
+    "DEVICE_OFFLINE",
+    "DEVICE_ONLINE",
 ]
 """Event names textbee sends in a webhook payload."""
 
@@ -232,6 +236,9 @@ class SmsBatch(_SmsBatchRequired, total=False):
 
     unknownCount: int
     """Messages with no report from the phone within 20 minutes."""
+
+    cancelledCount: int
+    """Messages a cancel of a bulk send stopped before they went to the phone."""
 
     error: str
     completedAt: str
