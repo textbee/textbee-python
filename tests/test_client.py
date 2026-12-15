@@ -396,6 +396,458 @@ class TestTemplates:
         assert raised.value.body == body
 
 
+BASE = "https://api.textbee.dev/api/v1"
+
+CONVERSATION: dict[str, Any] = {
+    "contact": "+15555550123",
+    "lastMessage": {
+        "id": "m1",
+        "message": "See you",
+        "direction": "received",
+        "status": "received",
+        "createdAt": "2026-12-15T10:00:00.000Z",
+        "deviceId": DEVICE_ID,
+    },
+    "unread": True,
+}
+
+BULK_JOB: dict[str, Any] = {
+    "id": "job/1",
+    "status": "paused",
+    "deviceId": DEVICE_ID,
+    "totalRows": 3,
+    "validRows": 2,
+    "duplicateRows": 0,
+    "invalidRows": 1,
+    "queuedCount": 1,
+    "sentCount": 1,
+    "deliveredCount": 0,
+    "failedCount": 0,
+    "unknownCount": 0,
+    "cancelledCount": 0,
+    "createdAt": "2026-12-15T10:00:00.000Z",
+    "scheduledAt": None,
+    "startedAt": "2026-12-15T10:01:00.000Z",
+    "pausedAt": "2026-12-15T10:02:00.000Z",
+    "completedAt": None,
+    "cancelledAt": None,
+    "smsBatchId": "b1",
+    "error": None,
+    "messageTemplate": "Hi {{ name }}",
+    "unknownVariables": [],
+    "strictVariables": False,
+}
+
+WEBHOOK: dict[str, Any] = {
+    "_id": "wh/1",
+    "name": "Orders",
+    "isActive": True,
+    "events": ["MESSAGE_RECEIVED"],
+    "deliveryUrl": "https://example.com/hook",
+    "successfulDeliveryCount": 0,
+    "deliveryFailureCount": 0,
+    "deliveryAttemptCount": 0,
+    "signatureVersion": 2,
+    "createdAt": "2026-12-15T10:00:00.000Z",
+    "updatedAt": "2026-12-15T10:00:00.000Z",
+}
+
+
+def query_of(url: str) -> dict[str, list[str]]:
+    return parse_qs(urlsplit(url).query)
+
+
+class TestIdempotencyKey:
+    def test_sends_the_key_as_a_header_and_never_in_the_body(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="Hi", recipients=["+15555550123"], idempotency_key="key-1")
+
+        assert http.last.headers["idempotency-key"] == "key-1"
+        assert http.last.body == {"message": "Hi", "recipients": ["+15555550123"]}
+
+    def test_sends_no_header_without_a_key(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="Hi", recipients=["+15555550123"])
+
+        assert "idempotency-key" not in http.last.headers
+
+
+class TestSendBulkSms:
+    def test_posts_each_entry_with_its_own_text_and_recipients(self, http: FakeUrlopen) -> None:
+        result = {"success": True, "message": "queued", "smsBatchId": "b1", "recipientCount": 3}
+        http.respond(200, {"data": result})
+
+        response = client().send_bulk_sms(
+            device_id=DEVICE_ID,
+            message_template="December promo",
+            idempotency_key="bulk-1",
+            messages=[
+                {"message": "Hi Ana", "recipients": ["+15555550123"]},
+                {
+                    "message": "Hi Ben",
+                    "recipients": ["+15555550124", "+15555550125"],
+                    "sim_slot_index": 1,
+                    "scheduled_at": datetime(2027, 1, 1, 9, tzinfo=timezone.utc),
+                },
+            ],
+        )
+
+        call = http.last
+        assert call.method == "POST"
+        assert call.url == f"{BASE}/gateway/send-bulk-sms"
+        assert call.headers["idempotency-key"] == "bulk-1"
+        assert call.body == {
+            "deviceId": DEVICE_ID,
+            "messageTemplate": "December promo",
+            "messages": [
+                {"message": "Hi Ana", "recipients": ["+15555550123"]},
+                {
+                    "message": "Hi Ben",
+                    "recipients": ["+15555550124", "+15555550125"],
+                    "simSlotIndex": 1,
+                    "scheduledAt": "2027-01-01T09:00:00.000Z",
+                },
+            ],
+        }
+        assert response == result
+
+    def test_rejects_a_string_as_recipients(self, http: FakeUrlopen) -> None:
+        with pytest.raises(TypeError):
+            client().send_bulk_sms(
+                messages=[{"message": "Hi", "recipients": "+15555550123"}]  # type: ignore[typeddict-item]
+            )
+        assert not http.calls
+
+
+class TestConversations:
+    def test_lists_with_filters_and_returns_the_page(self, http: FakeUrlopen) -> None:
+        page = {"data": [CONVERSATION], "nextCursor": "c2", "hasMore": True}
+        http.respond(200, page)
+
+        result = client().list_conversations(
+            search="555", device_ids=["d1", "d2"], limit=20, cursor="c1"
+        )
+
+        assert urlsplit(http.last.url).path == "/api/v1/gateway/conversations"
+        assert query_of(http.last.url) == {
+            "search": ["555"],
+            "deviceIds": ["d1,d2"],
+            "limit": ["20"],
+            "cursor": ["c1"],
+        }
+        assert result == page
+
+    def test_iterates_every_page(self, http: FakeUrlopen) -> None:
+        pages = [
+            {"data": [CONVERSATION], "nextCursor": "c2", "hasMore": True},
+            {
+                "data": [{**CONVERSATION, "contact": "+15555550124"}],
+                "nextCursor": None,
+                "hasMore": False,
+            },
+        ]
+        http.responder = lambda index: (200, pages[index])
+
+        contacts = [c["contact"] for c in client().iterate_conversations(page_size=1)]
+
+        assert contacts == ["+15555550123", "+15555550124"]
+        assert len(http.calls) == 2
+        assert query_of(http.last.url)["cursor"] == ["c2"]
+
+    def test_returns_the_unread_count(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"count": 4}})
+
+        assert client().get_unread_conversation_count() == 4
+        assert http.last.url == f"{BASE}/gateway/conversations/unread-count"
+
+    def test_marks_a_conversation_read(self, http: FakeUrlopen) -> None:
+        http.respond(204)
+
+        client().mark_conversation_read(
+            "+15555550123", read_at=datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+        )
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/conversations/read"
+        assert http.last.body == {"contact": "+15555550123", "readAt": "2026-12-15T10:00:00.000Z"}
+
+        client().mark_conversation_read("+15555550123")
+        assert http.last.body == {"contact": "+15555550123"}
+
+    def test_filters_messages_by_contact(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": [], "meta": {"limit": 50}})
+
+        client().get_messages(contact="+15555550123")
+
+        assert query_of(http.last.url) == {"contact": ["+15555550123"]}
+
+
+class TestBulkJobs:
+    def test_creates_a_draft(self, http: FakeUrlopen) -> None:
+        http.respond(201, {"id": "job1", "status": "draft"})
+
+        result = client().create_bulk_job(
+            message_template="Hi {{ name | there }}",
+            device_id=DEVICE_ID,
+            sim_slot_index=0,
+            scheduled_at="2027-01-01T09:00:00Z",
+            strict_variables=True,
+        )
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs"
+        assert http.last.body == {
+            "messageTemplate": "Hi {{ name | there }}",
+            "deviceId": DEVICE_ID,
+            "simSlotIndex": 0,
+            "scheduledAt": "2027-01-01T09:00:00Z",
+            "strictVariables": True,
+        }
+        assert result == {"id": "job1", "status": "draft"}
+
+    def test_creates_a_draft_from_a_saved_template(self, http: FakeUrlopen) -> None:
+        http.respond(201, {"id": "job1", "status": "draft"})
+
+        client().create_bulk_job(template_id="tpl-1")
+
+        assert http.last.body == {"templateId": "tpl-1"}
+
+    def test_needs_text_or_a_template(self, http: FakeUrlopen) -> None:
+        with pytest.raises(TypeError):
+            client().create_bulk_job()
+        assert not http.calls
+
+    def test_adds_rows_and_returns_the_counts(self, http: FakeUrlopen) -> None:
+        counts = {
+            "accepted": 1,
+            "duplicates": 0,
+            "invalid": [{"index": 1, "reason": "Not a phone number"}],
+            "totalRows": 2,
+        }
+        http.respond(200, counts)
+
+        result = client().add_bulk_job_rows(
+            "job/1",
+            [{"phone": "+15555550123", "vars": {"name": "Ana", "visits": 3}}, {"phone": "nope"}],
+        )
+
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/rows"
+        assert http.last.body == {
+            "rows": [
+                {"phone": "+15555550123", "vars": {"name": "Ana", "visits": 3}},
+                {"phone": "nope"},
+            ]
+        }
+        assert result == counts
+
+    def test_starts_a_job(self, http: FakeUrlopen) -> None:
+        started = {"id": "job1", "status": "queued", "smsBatchId": "b1"}
+        http.respond(202, started)
+
+        assert client().start_bulk_job("job1") == started
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job1/start"
+        assert http.last.body is None
+
+    def test_lists_jobs(self, http: FakeUrlopen) -> None:
+        page = {"data": [BULK_JOB], "meta": {"page": 1, "limit": 10, "total": 1, "totalPages": 1}}
+        http.respond(200, page)
+
+        assert client().list_bulk_jobs(page=1, limit=10, status="paused") == page
+        assert query_of(http.last.url) == {"page": ["1"], "limit": ["10"], "status": ["paused"]}
+
+    def test_gets_a_job_and_unwraps_data(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": BULK_JOB})
+
+        result = client().get_bulk_job("job/1")
+
+        assert http.last.method == "GET"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1"
+        assert http.last.body is None
+        assert result == BULK_JOB
+
+    def test_pauses_a_job(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": BULK_JOB})
+
+        result = client().pause_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/pause"
+        assert http.last.body is None
+        assert result["status"] == "paused"
+
+    def test_resumes_a_job(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {**BULK_JOB, "status": "running", "pausedAt": None}})
+
+        result = client().resume_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/resume"
+        assert result["status"] == "running"
+
+    def test_cancels_a_job(self, http: FakeUrlopen) -> None:
+        cancelled = {**BULK_JOB, "status": "cancelled", "cancelledCount": 1}
+        http.respond(200, {"data": cancelled})
+
+        result = client().cancel_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/cancel"
+        assert result == cancelled
+
+    def test_raises_404_for_an_unknown_job(self, http: FakeUrlopen) -> None:
+        http.respond(404, {"message": "Bulk job not found"})
+
+        with pytest.raises(TextbeeError) as info:
+            client().get_bulk_job("nope")
+
+        assert info.value.status == 404
+
+    def test_raises_when_a_job_cannot_start(self, http: FakeUrlopen) -> None:
+        http.respond(409, {"message": "Job is not a draft"})
+
+        with pytest.raises(TextbeeError) as info:
+            client().start_bulk_job("job1")
+
+        assert info.value.status == 409
+        assert str(info.value) == "Job is not a draft"
+
+
+class TestAccount:
+    def test_returns_the_stats(self, http: FakeUrlopen) -> None:
+        stats = {
+            "totalSentSMSCount": 10,
+            "totalReceivedSMSCount": 4,
+            "totalDeviceCount": 1,
+            "totalApiKeyCount": 2,
+        }
+        http.respond(200, {"data": stats})
+
+        assert client().get_stats() == stats
+        assert http.last.url == f"{BASE}/gateway/stats"
+
+    def test_returns_the_usage_as_sent(self, http: FakeUrlopen) -> None:
+        usage = {
+            "plan": {
+                "name": "pro",
+                "interval": "monthly",
+                "price": {"amount": 999, "currency": "usd"},
+            },
+            "status": "active",
+            "renewsAt": "2027-01-01T00:00:00.000Z",
+            "endsAt": None,
+            "paymentHold": False,
+            "messages": {
+                "today": {"used": 3, "limit": 1000, "remaining": 997},
+                "period": {
+                    "used": 30,
+                    "limit": 5000,
+                    "remaining": 4970,
+                    "startedAt": "2026-12-01T00:00:00.000Z",
+                    "resetsAt": "2027-01-01T00:00:00.000Z",
+                },
+            },
+            "bulkSendLimit": -1,
+            "devices": {"used": 1, "limit": 5},
+            "webhooks": {"used": 0, "limit": 10},
+            "templates": {"used": 2, "limit": 100},
+        }
+        http.respond(200, usage)
+
+        assert client().get_usage() == usage
+        assert http.last.url == f"{BASE}/billing/usage"
+
+
+class TestWebhooks:
+    def test_lists_and_gets_webhooks(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": [WEBHOOK]})
+        assert client().list_webhooks() == [WEBHOOK]
+        assert http.last.url == f"{BASE}/webhooks"
+
+        http.respond(200, {"data": WEBHOOK})
+        assert client().get_webhook("wh/1") == WEBHOOK
+        assert http.last.url == f"{BASE}/webhooks/wh%2F1"
+
+    def test_creates_a_webhook(self, http: FakeUrlopen) -> None:
+        http.respond(201, {"data": WEBHOOK})
+
+        client().create_webhook(
+            delivery_url="https://example.com/hook",
+            signing_secret="a-secret-of-twenty-chars",
+            events=["MESSAGE_RECEIVED"],
+            name="Orders",
+        )
+
+        assert http.last.method == "POST"
+        assert http.last.body == {
+            "deliveryUrl": "https://example.com/hook",
+            "signingSecret": "a-secret-of-twenty-chars",
+            "events": ["MESSAGE_RECEIVED"],
+            "name": "Orders",
+        }
+
+    def test_updates_only_the_given_fields(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {**WEBHOOK, "isActive": False}})
+
+        result = client().update_webhook("wh/1", is_active=False, device_ids=[])
+
+        assert http.last.method == "PATCH"
+        assert http.last.url == f"{BASE}/webhooks/wh%2F1"
+        assert http.last.body == {"isActive": False, "deviceIds": []}
+        assert result["isActive"] is False
+
+    def test_update_needs_a_field(self, http: FakeUrlopen) -> None:
+        with pytest.raises(TypeError):
+            client().update_webhook("wh1")
+        assert not http.calls
+
+    def test_deletes_a_webhook(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"success": True}})
+
+        client().delete_webhook("wh/1")
+
+        assert http.last.method == "DELETE"
+        assert http.last.url == f"{BASE}/webhooks/wh%2F1"
+
+    def test_lists_deliveries_with_filters_and_unwraps_the_page(self, http: FakeUrlopen) -> None:
+        page = {
+            "data": [
+                {
+                    "_id": "n1",
+                    "webhookSubscription": "wh1",
+                    "event": "MESSAGE_RECEIVED",
+                    "payload": {"message": "Hi"},
+                    "computedStatus": "failed",
+                    "deliveryAttemptCount": 10,
+                    "httpStatusCode": 500,
+                    "createdAt": "2026-12-15T10:00:00.000Z",
+                }
+            ],
+            "meta": {"page": 1, "limit": 10, "total": 1, "totalPages": 1},
+        }
+        http.respond(200, {"data": page})
+
+        result = client().list_webhook_deliveries(
+            status="failed",
+            event_type="MESSAGE_RECEIVED",
+            webhook_id="wh1",
+            start=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            end="2026-12-16T00:00:00Z",
+        )
+
+        assert urlsplit(http.last.url).path == "/api/v1/webhooks/notifications"
+        assert query_of(http.last.url) == {
+            "status": ["failed"],
+            "eventType": ["MESSAGE_RECEIVED"],
+            "webhookSubscriptionId": ["wh1"],
+            "start": ["2026-12-01T00:00:00.000Z"],
+            "end": ["2026-12-16T00:00:00Z"],
+        }
+        assert result == page
+
+
 class TestErrors:
     def test_maps_a_400_body_to_textbee_error(self, http: FakeUrlopen) -> None:
         http.respond(400, {"success": False, "error": "Failed to send SMS"})
