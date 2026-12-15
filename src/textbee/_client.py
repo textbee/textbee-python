@@ -576,9 +576,10 @@ class Textbee:
         """Add 1 to 5,000 recipients to a draft job.
 
         Each row is ``{"phone": ..., "vars": {...}}``. Call it again for a
-        longer list, up to 1,000 calls per job. A number the job already has
-        is counted in ``duplicates``, and a bad row comes back in ``invalid``
-        with its position and the reason.
+        longer list. A job holds at most the bulk limit of your plan, and
+        never more than 100,000 rows; a call past it gets a 400. A number the
+        job already has is counted in ``duplicates``, and a bad row comes back
+        in ``invalid`` with its position and the reason.
         """
         if isinstance(rows, (str, Mapping)):
             raise TypeError("rows must be a list of rows")
@@ -608,7 +609,8 @@ class Textbee:
     ) -> BulkJobList:
         """List one page of started bulk jobs, newest first. Drafts are not listed.
 
-        ``limit`` is 1 to 100 and defaults to 10.
+        ``page`` is 1-based; a page above 10,000 gets a 400. ``limit`` is 1 to
+        100 and defaults to 10.
         """
         # The endpoint returns {data, meta} with no outer wrapper.
         payload = self._request(

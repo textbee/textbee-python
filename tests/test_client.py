@@ -658,25 +658,52 @@ class TestBulkJobs:
         assert client().list_bulk_jobs(page=1, limit=10, status="paused") == page
         assert query_of(http.last.url) == {"page": ["1"], "limit": ["10"], "status": ["paused"]}
 
-    @pytest.mark.parametrize(
-        ("method", "http_method", "suffix"),
-        [
-            ("get_bulk_job", "GET", ""),
-            ("pause_bulk_job", "POST", "/pause"),
-            ("resume_bulk_job", "POST", "/resume"),
-            ("cancel_bulk_job", "POST", "/cancel"),
-        ],
-    )
-    def test_job_actions_unwrap_data(
-        self, http: FakeUrlopen, method: str, http_method: str, suffix: str
-    ) -> None:
+    def test_gets_a_job_and_unwraps_data(self, http: FakeUrlopen) -> None:
         http.respond(200, {"data": BULK_JOB})
 
-        result = getattr(client(), method)("job/1")
+        result = client().get_bulk_job("job/1")
 
-        assert http.last.method == http_method
-        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1{suffix}"
+        assert http.last.method == "GET"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1"
+        assert http.last.body is None
         assert result == BULK_JOB
+
+    def test_pauses_a_job(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": BULK_JOB})
+
+        result = client().pause_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/pause"
+        assert http.last.body is None
+        assert result["status"] == "paused"
+
+    def test_resumes_a_job(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {**BULK_JOB, "status": "running", "pausedAt": None}})
+
+        result = client().resume_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/resume"
+        assert result["status"] == "running"
+
+    def test_cancels_a_job(self, http: FakeUrlopen) -> None:
+        cancelled = {**BULK_JOB, "status": "cancelled", "cancelledCount": 1}
+        http.respond(200, {"data": cancelled})
+
+        result = client().cancel_bulk_job("job/1")
+
+        assert http.last.method == "POST"
+        assert http.last.url == f"{BASE}/gateway/bulk-jobs/job%2F1/cancel"
+        assert result == cancelled
+
+    def test_raises_404_for_an_unknown_job(self, http: FakeUrlopen) -> None:
+        http.respond(404, {"message": "Bulk job not found"})
+
+        with pytest.raises(TextbeeError) as info:
+            client().get_bulk_job("nope")
+
+        assert info.value.status == 404
 
     def test_raises_when_a_job_cannot_start(self, http: FakeUrlopen) -> None:
         http.respond(409, {"message": "Job is not a draft"})

@@ -129,7 +129,8 @@ job = textbee.create_bulk_job(
     strict_variables=True,  # a row with no code is invalid; a row with no name gets "there"
 )
 
-# 2. Recipients, 1 to 5,000 per call. Call again for a longer list.
+# 2. Recipients, 1 to 5,000 per call. Call again for a longer list, up to your
+#    plan's bulk limit (at most 100,000 rows per job).
 result = textbee.add_bulk_job_rows(
     job["id"],
     [
