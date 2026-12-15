@@ -385,7 +385,7 @@ class Textbee:
 
     def delete_template(self, template_id: str) -> None:
         """Delete a template."""
-        self._request("DELETE", f"/gateway/templates/{_segment(template_id)}")
+        self._request("DELETE", f"/gateway/templates/{_segment(template_id)}", allow_empty=True)
 
     def _request(
         self,
@@ -394,6 +394,7 @@ class Textbee:
         *,
         query: Mapping[str, QueryValue] | None = None,
         body: Mapping[str, Any] | None = None,
+        allow_empty: bool = False,
     ) -> Any:
         url = f"{self._base_url}{path}"
         params = {key: str(value) for key, value in (query or {}).items() if value is not None}
@@ -434,7 +435,7 @@ class Textbee:
             )
         if not 200 <= status < 300:
             raise TextbeeError(status, _error_message(payload, status), payload)
-        if status == 204:
+        if allow_empty and payload is None:
             return None
         if not isinstance(payload, dict):
             raise TextbeeError(

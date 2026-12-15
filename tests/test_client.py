@@ -357,6 +357,12 @@ class TestTemplates:
         assert call.body == {"name": "New"}
         assert result["name"] == "New"
 
+    def test_an_empty_204_still_raises_on_a_call_that_needs_data(self, http: FakeUrlopen) -> None:
+        http.respond(204)
+
+        with pytest.raises(TextbeeError, match="not a JSON object"):
+            client().list_templates()
+
     def test_update_needs_a_field(self, http: FakeUrlopen) -> None:
         with pytest.raises(TypeError, match="name or body"):
             client().update_template("tpl-1")
