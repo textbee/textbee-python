@@ -111,6 +111,7 @@ class Textbee:
         message: str | None = None,
         recipients: Sequence[str],
         device_id: str | None = None,
+        sim: int | None = None,
         sim_slot_index: int | None = None,
         sim_subscription_id: int | None = None,
         scheduled_at: DateInput | None = None,
@@ -136,19 +137,26 @@ class Textbee:
         id fails with 400 rather than falling back, so a typo cannot send from
         the wrong phone.
 
-        ``sim_slot_index`` picks the SIM by its slot in the phone: ``0`` is
-        SIM 1 and ``1`` is SIM 2. It works with or without ``device_id``. If the
-        slot has no active SIM, the message fails with the error code
-        ``SIM_SLOT_EMPTY`` and is never sent from another SIM. The slot is the
-        place in the phone, not a specific card: a different card in that slot
-        sends from the new card. With textbee app versions before slot support,
-        the server refuses a slot it cannot map from the phone's last SIM report
-        with HTTP 400, so the call raises.
+        ``sim`` picks the SIM: ``1`` is SIM 1 and ``2`` is SIM 2, up to ``8``.
+        Any other number fails with 400. Omit it and the phone uses the
+        preferred SIM set in the textbee app, or its default SIM. It works with
+        or without ``device_id``. It is a place in the phone, not a specific
+        card: a different card in that place sends from the new
+        card. If the place has no active SIM, the message fails with the error
+        code ``SIM_SLOT_EMPTY`` and is not sent from another SIM (textbee app
+        2.10.0 or later). With older
+        textbee app versions, the server refuses a SIM that is not in the
+        phone's last SIM report with HTTP 400, so the call raises.
 
-        ``sim_subscription_id`` is deprecated: use ``sim_slot_index``. It is an
-        Android id that changes when a SIM is reinserted, and a stale id sends
-        from the default SIM with no error. It still works. If you pass both,
-        textbee uses ``sim_slot_index`` and ignores the id.
+        ``sim_slot_index`` is the older way to pick the same SIM, counted from
+        zero: ``0`` is SIM 1 and ``1`` is SIM 2. It is still supported. If you
+        pass it with ``sim``, both must name the same SIM, or the send fails
+        with 400.
+
+        ``sim_subscription_id`` is deprecated: use ``sim``. It is an Android id
+        that changes when a SIM is reinserted, and a stale id sends from the
+        default SIM with no error. It still works. textbee ignores it when you
+        pass ``sim`` or ``sim_slot_index``.
 
         ``scheduled_at`` sends later instead of now, as an ISO 8601 string or a
         timezone-aware ``datetime`` in the future.
@@ -195,8 +203,7 @@ class Textbee:
             body["strictVariables"] = strict_variables
         if device_id is not None:
             body["deviceId"] = device_id
-        if sim_slot_index is not None:
-            body["simSlotIndex"] = sim_slot_index
+        body.update(_sim_fields(sim, sim_slot_index))
         if sim_subscription_id is not None:
             body["simSubscriptionId"] = sim_subscription_id
         if scheduled_at is not None:
@@ -218,9 +225,10 @@ class Textbee:
         """Send several messages in one call, each with its own text and recipients.
 
         Each entry of ``messages`` has ``message`` and ``recipients``, and
-        optional ``sim_slot_index`` and ``scheduled_at``. For one text to many
-        people, ``send_sms`` is enough. For a long list you want to check,
-        pause or cancel, use a bulk job (``create_bulk_job``).
+        optional ``sim`` and ``scheduled_at``. ``sim`` works as on
+        ``send_sms``, and the older ``sim_slot_index`` is still supported. For
+        one text to many people, ``send_sms`` is enough. For a long list you
+        want to check, pause or cancel, use a bulk job (``create_bulk_job``).
 
         ``device_id`` picks the sending phone, as on ``send_sms``.
         ``message_template`` is only a label for the batch.
@@ -235,8 +243,7 @@ class Textbee:
             if isinstance(recipients, str):
                 raise TypeError("recipients must be a list of phone numbers, not a string")
             item: dict[str, Any] = {"message": entry["message"], "recipients": list(recipients)}
-            if entry.get("sim_slot_index") is not None:
-                item["simSlotIndex"] = entry["sim_slot_index"]
+            item.update(_sim_fields(entry.get("sim"), entry.get("sim_slot_index")))
             if entry.get("scheduled_at") is not None:
                 item["scheduledAt"] = _to_iso_string(entry["scheduled_at"], "scheduled_at")
             entries.append(item)
@@ -537,6 +544,7 @@ class Textbee:
         message_template: str | None = None,
         template_id: str | None = None,
         device_id: str | None = None,
+        sim: int | None = None,
         sim_slot_index: int | None = None,
         scheduled_at: DateInput | None = None,
         strict_variables: bool | None = None,
@@ -548,7 +556,8 @@ class Textbee:
         row value ``vars["name"]``, and ``{{ name | there }}`` uses ``there``
         when the value is empty.
 
-        ``device_id`` and ``sim_slot_index`` work as on ``send_sms``.
+        ``device_id`` and ``sim`` work as on ``send_sms``. The older
+        ``sim_slot_index`` is still supported.
         ``scheduled_at`` must be in the future at create and at start. With
         ``strict_variables=True``, a row with no value for a variable without
         a default is invalid: it is not stored, sent or billed. A draft not
@@ -563,8 +572,7 @@ class Textbee:
             body["templateId"] = template_id
         if device_id is not None:
             body["deviceId"] = device_id
-        if sim_slot_index is not None:
-            body["simSlotIndex"] = sim_slot_index
+        body.update(_sim_fields(sim, sim_slot_index))
         if scheduled_at is not None:
             body["scheduledAt"] = _to_iso_string(scheduled_at, "scheduled_at")
         if strict_variables is not None:
@@ -923,6 +931,30 @@ _PATH_SAFE = "!$&'()*+,;=:@~%"
 
 def _segment(value: str) -> str:
     return quote(value, safe="")
+
+
+def _slot_of_sim(sim: Any) -> int | None:
+    if isinstance(sim, str):
+        text = sim.strip()
+        if not text:
+            return None
+        return int(text) - 1 if re.fullmatch(r"[0-9]{1,9}", text) else -1
+    if isinstance(sim, bool) or not isinstance(sim, (int, float)) or sim != sim // 1:
+        return -1
+    return int(sim) - 1
+
+
+def _sim_fields(sim: int | None, sim_slot_index: int | None) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if sim is not None:
+        fields["sim"] = sim
+        # Servers from before sim ignore it and would use the default SIM, so
+        # send the slot too. An invalid sim gives an invalid slot, never a real one.
+        if sim_slot_index is None:
+            sim_slot_index = _slot_of_sim(sim)
+    if sim_slot_index is not None:
+        fields["simSlotIndex"] = sim_slot_index
+    return fields
 
 
 def _to_iso_string(value: DateInput | None, name: str) -> str | None:

@@ -45,8 +45,9 @@ textbee.send_sms(
 | Option | Type | What it does |
 | --- | --- | --- |
 | `device_id` | `str` | Which phone sends the message. Omit it and textbee uses your default device, or the enabled device with the most recent heartbeat. |
-| `sim_slot_index` | `int` | Which SIM sends the message, by its slot in the phone. `0` is SIM 1, `1` is SIM 2. Omit it and the phone uses its default SIM. |
-| `sim_subscription_id` | `int` | Deprecated. Use `sim_slot_index`. See [Choosing a SIM](#choosing-a-sim). |
+| `sim` | `int` | Which SIM sends the message. `1` is SIM 1, `2` is SIM 2. Omit it and the phone uses the preferred SIM set in the textbee app, or its default SIM. See [Choosing a SIM](#choosing-a-sim). |
+| `sim_slot_index` | `int` | Older way to choose the SIM, still supported. `0` is SIM 1, `1` is SIM 2. |
+| `sim_subscription_id` | `int` | Deprecated. Use `sim`. See [Choosing a SIM](#choosing-a-sim). |
 | `scheduled_at` | `str \| datetime` | Send later instead of now. An ISO 8601 string or a timezone-aware `datetime`, in the future. |
 | `idempotency_key` | `str` | A unique value for this send, such as a UUID. See [Safe retries](#safe-retries). |
 
@@ -57,7 +58,7 @@ textbee.send_sms(
     recipients=["+12025550123"],
     message="Your appointment is tomorrow at 9am",
     device_id="65f0000000000000000000aa",
-    sim_slot_index=1,
+    sim=2,
     scheduled_at=datetime.now(timezone.utc) + timedelta(hours=1),
 )
 ```
@@ -78,13 +79,18 @@ if "warning" in result:
 
 ### Choosing a SIM
 
-Use `sim_slot_index=0` for SIM 1 and `sim_slot_index=1` for SIM 2. The slot is the place of the SIM in the phone. It stays the same when you take the SIM out and put it back.
+Use `sim=1` for SIM 1 and `sim=2` for SIM 2. It takes `1` to `8`. Any other number, `0` included, raises an error with status 400. It works the same on `send_sms`, on each `send_bulk_sms` entry and on `create_bulk_job`.
 
-The slot is the place in the phone, not a specific card. A different card in that slot sends from the new card.
+`sim` is the place in the phone, not a specific card. It stays the same when you take the SIM out and put it back. A different card in that place sends from the new card.
 
-It works with or without `device_id`. If the slot has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. textbee never sends it from another SIM. With textbee app versions before slot support, the server refuses a slot it cannot map from the phone's last SIM report with HTTP 400, so the call raises an error.
+It works with or without `device_id`. If the place has no active SIM, the message fails with the error code `SIM_SLOT_EMPTY`. With textbee app 2.10.0 or later it is not sent from another SIM. An older app can use the default SIM when the SIM was removed or swapped after its last report. With older textbee app versions, the server refuses a SIM that is not in the phone's last SIM report with HTTP 400, so the call raises an error.
 
-`sim_subscription_id` still works, but it is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. If you pass both options, textbee uses `sim_slot_index` and ignores the id.
+Replies use the same number. `message["sim"]` is the SIM you asked for, and `message["simUsed"]["sim"]` is the SIM that sent or received the message. A device lists its SIMs in `device["simInfo"]["sims"]`, each with its `sim`. Use `.get()`: these keys are absent when the SIM is not known, and `sim` is also absent when the send used `sim_subscription_id`.
+
+Older ways to choose a SIM still work:
+
+- `sim_slot_index` counts the same SIMs from zero: `0` is SIM 1 and `1` is SIM 2. If you pass it with `sim`, both must name the same SIM, or the call raises an error with status 400.
+- `sim_subscription_id` is deprecated. It is an Android id that changes when a SIM is reinserted. A stale id sends from the default SIM and nothing errors. textbee ignores it when you pass `sim` or `sim_slot_index`.
 
 ### Safe retries
 
@@ -114,7 +120,7 @@ textbee.send_bulk_sms(
         {
             "message": "Hi Ben, your order shipped",
             "recipients": ["+12025550124"],
-            "sim_slot_index": 1,
+            "sim": 2,
         },
     ],
     device_id=device_id,  # optional, as on send_sms
@@ -159,7 +165,7 @@ textbee.cancel_bulk_job(job["id"])  # cancelled messages are not sent or counted
 page = textbee.list_bulk_jobs(status="running", page=1, limit=10)
 ```
 
-`create_bulk_job` also takes `device_id`, `sim_slot_index` and `scheduled_at`. Each failed message of a started job is in `get_messages(sms_batch_id=started["smsBatchId"], status="failed")`.
+`create_bulk_job` also takes `device_id`, `sim` and `scheduled_at`. Each failed message of a started job is in `get_messages(sms_batch_id=started["smsBatchId"], status="failed")`.
 
 ## Message templates
 
