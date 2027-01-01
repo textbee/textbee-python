@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `sim` chooses the SIM on `send_sms`, on each `send_bulk_sms` entry and on `create_bulk_job`: `1` is SIM 1, `2` is SIM 2. It is now the recommended way. `sim_slot_index` and `sim_subscription_id` still work.
+- Messages have `sim`, the SIM you asked for, and `simUsed`, the SIM that sent or received the message. Devices have `simInfo` and `simNumbers`. New types: `SimUsed`, `DeviceSim`, `DeviceSimInfo` and `DeviceSimNumber`.
+
 ## 0.7.0 (2026-12-15)
 
 - `send_bulk_sms` sends several messages in one call, each with its own text and recipients.

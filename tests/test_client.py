@@ -100,6 +100,10 @@ def client(base_url: str | None = None) -> Textbee:
     return Textbee(api_key=API_KEY, base_url=base_url)
 
 
+def sim_keys(body: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in body.items() if key.startswith("sim")}
+
+
 class TestSendSms:
     def test_posts_the_modern_field_names_to_the_deviceless_send_endpoint(
         self, http: FakeUrlopen
@@ -191,6 +195,68 @@ class TestSendSms:
 
         assert "simSlotIndex" not in http.last.body
         assert "simSubscriptionId" not in http.last.body
+
+    def test_sim_is_sent_with_its_slot_for_older_servers(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="a", recipients=["+15555550123"], sim=1)
+        assert http.last.body == {
+            "message": "a",
+            "recipients": ["+15555550123"],
+            "sim": 1,
+            "simSlotIndex": 0,
+        }
+
+        client().send_sms(message="a", recipients=["+15555550123"], sim=2, sim_subscription_id=7)
+        assert sim_keys(http.last.body) == {"sim": 2, "simSlotIndex": 1, "simSubscriptionId": 7}
+
+    @pytest.mark.parametrize("slot", [0, 1])
+    def test_a_slot_the_caller_gives_is_kept_next_to_sim(
+        self, http: FakeUrlopen, slot: int
+    ) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="a", recipients=["+15555550123"], sim=2, sim_slot_index=slot)
+
+        # The server refuses the pair when they name different SIMs.
+        assert sim_keys(http.last.body) == {"sim": 2, "simSlotIndex": slot}
+
+    @pytest.mark.parametrize("sim", [0, -1, 9])
+    def test_an_invalid_sim_never_becomes_a_valid_slot(self, http: FakeUrlopen, sim: int) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="a", recipients=["+15555550123"], sim=sim)
+
+        assert http.last.body["sim"] == sim
+        assert http.last.body["simSlotIndex"] not in range(8)
+
+    @pytest.mark.parametrize(
+        ("sim", "slot"),
+        [
+            (True, -1),
+            (False, -1),
+            (1.5, -1),
+            (float("nan"), -1),
+            (float("inf"), -1),
+            ([1], -1),
+            ("SIM 2", -1),
+            ("\u0662", -1),
+            ("2", 1),
+            (" 1 ", 0),
+            (2.0, 1),
+            ("", None),
+        ],
+    )
+    def test_sim_goes_out_with_a_slot_an_older_server_understands_or_refuses(
+        self, http: FakeUrlopen, sim: Any, slot: int | None
+    ) -> None:
+        http.respond(200, {"data": {"successCount": 1}})
+
+        client().send_sms(message="a", recipients=["+15555550123"], sim=sim)
+
+        sent = sim_keys(http.last.body)
+        assert sent.get("simSlotIndex") == slot
+        assert type(sent["sim"]) is type(sim)
 
     def test_accepts_any_sequence_of_recipients(self, http: FakeUrlopen) -> None:
         http.respond(200, {"data": {"successCount": 2}})
@@ -513,6 +579,27 @@ class TestSendBulkSms:
         }
         assert response == result
 
+    def test_sends_the_sim_of_each_entry(self, http: FakeUrlopen) -> None:
+        http.respond(200, {"data": {"success": True}})
+
+        client().send_bulk_sms(
+            messages=[
+                {"message": "a", "recipients": ["+15555550123"], "sim": 1},
+                {"message": "b", "recipients": ["+15555550124"], "sim": 2, "sim_slot_index": 1},
+                {"message": "c", "recipients": ["+15555550125"], "sim": 0},
+                {"message": "d", "recipients": ["+15555550126"], "sim": True},
+                {"message": "e", "recipients": ["+15555550127"]},
+            ]
+        )
+
+        assert [sim_keys(entry) for entry in http.last.body["messages"]] == [
+            {"sim": 1, "simSlotIndex": 0},
+            {"sim": 2, "simSlotIndex": 1},
+            {"sim": 0, "simSlotIndex": -1},
+            {"sim": True, "simSlotIndex": -1},
+            {},
+        ]
+
     def test_rejects_a_string_as_recipients(self, http: FakeUrlopen) -> None:
         with pytest.raises(TypeError):
             client().send_bulk_sms(
@@ -606,6 +693,13 @@ class TestBulkJobs:
             "strictVariables": True,
         }
         assert result == {"id": "job1", "status": "draft"}
+
+    def test_creates_a_draft_with_a_sim(self, http: FakeUrlopen) -> None:
+        http.respond(201, {"id": "job1", "status": "draft"})
+
+        client().create_bulk_job(template_id="tpl-1", sim=2)
+
+        assert http.last.body == {"templateId": "tpl-1", "sim": 2, "simSlotIndex": 1}
 
     def test_creates_a_draft_from_a_saved_template(self, http: FakeUrlopen) -> None:
         http.respond(201, {"id": "job1", "status": "draft"})

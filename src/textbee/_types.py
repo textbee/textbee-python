@@ -96,6 +96,62 @@ Narrow it with ``"smsBatchId" in result`` before reading batch fields.
 """
 
 
+class SimUsed(TypedDict, total=False):
+    """The SIM the phone reports for a message. Every key can be absent."""
+
+    sim: int
+    """SIM number: ``1`` is SIM 1, ``2`` is SIM 2."""
+
+    slotIndex: int
+    """The same SIM counted from zero."""
+
+    subscriptionId: int
+    """Android id of the SIM. It can change when the SIM is reinserted."""
+
+    carrierName: str
+    displayName: str
+    countryIso: str
+    mcc: str
+    mnc: str
+
+
+class DeviceSim(TypedDict, total=False):
+    """A SIM in a phone, from the phone's last SIM report."""
+
+    sim: int
+    """SIM number: ``1`` is SIM 1, ``2`` is SIM 2. Pass it as ``sim`` to send from this SIM."""
+
+    simSlotIndex: int
+    """The same SIM counted from zero."""
+
+    subscriptionId: int
+    """Android id of the SIM. It can change when the SIM is reinserted."""
+
+    carrierName: str
+    displayName: str
+    countryIso: str
+    mcc: str
+    mnc: str
+    subscriptionType: str
+
+
+class DeviceSimInfo(TypedDict, total=False):
+    lastUpdated: str
+    sims: List[DeviceSim]
+
+
+class DeviceSimNumber(TypedDict, total=False):
+    """A phone number label you set for a SIM."""
+
+    sim: int
+    """SIM number: ``1`` is SIM 1, ``2`` is SIM 2."""
+
+    slotIndex: int
+    """The same SIM counted from zero."""
+
+    phoneNumber: str
+
+
 class _DeviceRequired(TypedDict):
     _id: str
     enabled: bool
@@ -114,6 +170,8 @@ class Device(_DeviceRequired, total=False):
     osVersion: str
     appVersionName: str
     appVersionCode: int
+    simInfo: DeviceSimInfo
+    simNumbers: List[DeviceSimNumber]
     createdAt: str
     updatedAt: str
 
@@ -199,8 +257,20 @@ class _MessageFields(_MessageRequired, total=False):
     Oldest first. At most 15: the first 5 and the newest 10.
     """
 
+    sim: int
+    """The SIM the send asked for: ``1`` is SIM 1, ``2`` is SIM 2.
+
+    Absent when the send named no SIM or used ``sim_subscription_id``. Read
+    ``simUsed`` for the SIM used.
+    """
+
     simSlotIndex: int
+    """The same requested SIM as ``sim``, counted from zero."""
+
     simSubscriptionId: int
+    simUsed: SimUsed
+    """The SIM that sent or received the message. Absent until the phone reports it."""
+
     smsBatch: str
     createdAt: str
     updatedAt: str
@@ -360,8 +430,11 @@ class BulkSmsMessage(_BulkSmsMessageRequired, total=False):
     An argument, not a response, so its keys are snake_case like the other
     arguments. The SDK sends them under the API's names."""
 
+    sim: int
+    """SIM for this entry. ``1`` is SIM 1, ``2`` is SIM 2."""
+
     sim_slot_index: int
-    """SIM slot for this entry. ``0`` is SIM 1, ``1`` is SIM 2."""
+    """Older way to pick the SIM, still supported. ``0`` is SIM 1, ``1`` is SIM 2."""
 
     scheduled_at: Union[str, datetime]
     """Send this entry later, as an ISO 8601 string or a timezone-aware datetime."""
